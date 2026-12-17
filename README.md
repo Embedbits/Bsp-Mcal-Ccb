@@ -15,7 +15,39 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status: STM32H5 implemented (branch `Dev/STM32H5`, push pending review).** The coupling and chaining bridge of the STM32H553,
+> H5F4 and H5F5 is driven by `Ccb.c` / `Ccb_Reg.c`: operation selection, reference tag, status, error mapping, tamper flags, reset.
+> Unit tests run on 12 lines (secure state build on 11, not on the STM32H503), the integration tests are compiled but not run on
+> hardware (no board has the CCB). The data of the chained sequences is moved by a stage executor, see "STM32H5 implementation notes"
+> below.
+
+### STM32H5 implementation notes
+
+- **Lines.** The CCB exists on the lines whose CMSIS header defines `CCB` (H553, H5F4, H5F5). On the other lines every function returns
+  `CCB_REQUEST_ERROR` (`Ccb_Get_ModuleVersion` returns the version).
+- **Polling only.** The bridge has no interrupt: `Ccb_Task` executes one stage per call. `ccb_XferMode_t` has the polling mode only,
+  `Ccb_Set_IrqPriority` / `Get` do not exist and `Ccb_Set_TamperFlagsClear` is not provided (the hardware clears the tamper flags only with
+  the reset, `Ccb_Set_Reset`).
+- **Stage executor (deviation).** The public interfaces of Pka and SAes have no function for the chained transfers (PKA RAM writes with the
+  0xCCB magic number, SAES GCM phases with input and output registers). The module therefore takes them as `ccb_ChainStage_t` in
+  `ccb_Config_t` (stages prepare, header, payload, final, execute). The module owns the registers of the bridge (CCOP, reference tag, status,
+  reset) and the order of the stages, the stage executor belongs to the Pka / SAes side. Without it every sequence returns `CCB_REQUEST_ERROR`.
+- **Blob layout.** IV (12 bytes) | encrypted secret (secret + zeroed 64-bit word, rounded up to 16 bytes) | reference tag (16 bytes);
+  `Ccb_Get_BlobSize`. The reference tag is written to `CCB_REFTAGRx` as four little-endian words (byte order not verified on hardware).
+- **Key origin.** `CCB_KEY_GENERATE` uses CCOP 0xC2 / 0x82 (the reference manual calls the use of 0xC2 "not recommended"), `CCB_KEY_IMPORT`
+  0xC0 / 0x80 / 0x44. A modular exponentiation key cannot be generated (the key is imported: exponent and phi value). For `CCB_OP_MOD_EXP`
+  the `pka_Curve_t` of a request carries only `Modulus` and `SizeBytes` (the operand size).
+- **Product state.** `Sbs_Get_ProductState` returns an error on the STM32H5 (the state is an option byte of the Flash module), so no check of
+  the product state is made, the bridge reports an unusable key through `CCB_SR.OPERR`.
+- **Init.** `Ccb_Init` needs the Pka, SAes and Rng modules initialized (and the RNG running); the same security and privilege attributes
+  of the four peripherals (Gtzc) are required by the hardware.
+- **TrustZone.** The sequences need the secure state. A function that writes the bridge (`Ccb_Set_BlobCreate`, `Ccb_Set_BlobUse`,
+  `Ccb_Set_Abort`, `Ccb_Set_Reset`, the reset of the bridge in `Ccb_Init` / `Ccb_Deinit`) returns the module error value when the code is not
+  built for the secure state (`__ARM_FEATURE_CMSE` is not 3, the default of the project builds). The initialization (clock, check of the
+  chain), `Ccb_Get_TamperFlags`, `Ccb_Get_State`, `Ccb_Get_Result`, `Ccb_Get_Capability` and `Ccb_Get_BlobSize` stay available.
+- **Tests.** The unit tests run as the set `Ccb` (nonsecure build) and `CcbSecure` (secure build, not on the STM32H503: no TrustZone);
+  the integration tests cover the nonsecure path, the sequences with the verification of the signature are ignored until a stage
+  executor exists.
 
 ---
 
@@ -70,7 +102,7 @@ master.
 
 | Family | Branch | Bridge | Status |
 |---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `CCB` on the lines with the `PKA` and the `SAES` (STM32H553 and H5F; the STM32H5E description in the SVD also lists it - to be confirmed in the family story): the optional coupling of the PKA RAM writes to the SAES input, the read and write chaining between the PKA RAM and the SAES, the RNG chaining, the sequences for the protected modular exponentiation, scalar multiplication and ECDSA signature, the blob creation and usage, the private key generation, the encryption of the blob key with the DHUK, the tamper flags | planned (first) |
+| STM32H5 | `Dev/STM32H5` | `CCB` on the lines with the `PKA` and the `SAES` (STM32H553 and H5F; the STM32H5E description in the SVD also lists it - to be confirmed in the family story): the optional coupling of the PKA RAM writes to the SAES input, the read and write chaining between the PKA RAM and the SAES, the RNG chaining, the sequences for the protected modular exponentiation, scalar multiplication and ECDSA signature, the blob creation and usage, the private key generation, the encryption of the blob key with the DHUK, the tamper flags | implemented in `Dev/STM32H5` (H553, H5F4, H5F5), push pending |
 | STM32U5, STM32U3 | `Dev/STM32U5`, `Dev/STM32U3` | device dependent | planned |
 | STM32F4, STM32F7, STM32G4, STM32H7, STM32L4 | `Dev/STM32F4` ... | no coupling bridge on the device - the module is a stub that returns `CCB_REQUEST_ERROR` | planned |
 
